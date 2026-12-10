@@ -29,10 +29,14 @@ async function api(path, options) {
   }
   if (!response.ok) {
     let detail = body?.detail || body?.error;
-    if (!detail && (response.status === 500 || response.status === 502 || response.status === 503)) {
+    if (Array.isArray(detail)) {
+      detail = detail.map((item) => item?.msg || String(item)).join('; ');
+    }
+    const type = response.headers.get('content-type') || '';
+    if (!detail && !type.includes('json') && response.status >= 500) {
       detail = 'API server is not running. Start it with: python -m src.web_app';
     }
-    const error = new Error(detail || response.statusText || 'Request failed');
+    const error = new Error(typeof detail === 'string' ? detail : (response.statusText || 'Request failed'));
     error.status = response.status;
     throw error;
   }
@@ -61,8 +65,9 @@ function regionsFor(results, type) {
 
 function summarize(results) {
   const report = results?.report;
-  if (report?.phases) {
-    const { ocr, alignment_stats } = report.phases;
+  const ocr = report?.phases?.ocr;
+  const alignment_stats = report?.phases?.alignment_stats;
+  if (ocr && alignment_stats) {
     return [
       ['OCR regions', `${ocr.regions_non_empty}/${ocr.regions_ocr_attempted}`],
       ['Mūla regions', alignment_stats.mula_regions],
@@ -97,6 +102,8 @@ function App() {
   const [pinnedLink, setPinnedLink] = useState(null);
   const [imageScale, setImageScale] = useState(1);
   const loadSeq = useRef(0);
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
 
   const activeLink = hoverLink ?? pinnedLink;
 
@@ -118,6 +125,12 @@ function App() {
     setError(null);
     setPinnedLink(null);
     setHoverLink(null);
+    const known = imagesRef.current.find((image) => image.id === selectedImage);
+    if (known && !known.cached) {
+      setResults(null);
+      setChecking(false);
+      return undefined;
+    }
     api(`/api/results/${encodeURIComponent(selectedImage)}`)
       .then((data) => {
         if (loadSeq.current === seq) setResults(data);
@@ -344,13 +357,21 @@ function LayoutView({ imageId, bridge, scale, onScale }) {
   const detections = bridge?.all_detections || [];
   const naturalWidth = bridge?.image_size?.width;
   const imageRef = useRef(null);
+  const [fitted, setFitted] = useState(false);
+
+  useEffect(() => {
+    setFitted(false);
+  }, [imageId]);
 
   useEffect(() => {
     const image = imageRef.current;
     if (!image) return undefined;
     const update = () => {
       const width = naturalWidth || image.naturalWidth;
-      if (width && image.clientWidth) onScale(image.clientWidth / width);
+      if (width && image.clientWidth) {
+        onScale(image.clientWidth / width);
+        setFitted(true);
+      }
     };
     update();
     const observer = new ResizeObserver(update);
@@ -367,10 +388,13 @@ function LayoutView({ imageId, bridge, scale, onScale }) {
           alt="Commentary page"
           onLoad={(event) => {
             const width = naturalWidth || event.currentTarget.naturalWidth;
-            if (width) onScale(event.currentTarget.clientWidth / width);
+            if (width && event.currentTarget.clientWidth) {
+              onScale(event.currentTarget.clientWidth / width);
+              setFitted(true);
+            }
           }}
         />
-        {detections.map((det, index) => {
+        {fitted && detections.map((det, index) => {
           const [x1, y1, x2, y2] = det.bbox_xyxy || [0, 0, 0, 0];
           return (
             <div
